@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Version History & Diff…** — on a KV v2 secret, review available versions and
-  pick two to compare side by side in the editor. Also copies and saves a
-  minimal HTML unified JSON diff for sharing or change tickets.
+  pick two to compare side by side in the editor. Optional notification actions
+  let you open a minimal HTML unified JSON diff in a browser, reveal it in the
+  file explorer, or save a copy. No HTML file is created unless requested.
 
 ## [0.6.0] - 2026-10-26
 

@@ -621,16 +621,6 @@ export function registerCommands(deps: CommandDeps): void {
       toRec.data
     );
 
-    await vscode.env.clipboard.writeText(html);
-
-    const safeName = node.path.replace(/[^\w.-]+/g, "_").slice(0, 80) || "secret";
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), `vault-diff-${safeName}-`));
-    const tmpFile = path.join(
-      tmpDir,
-      `v${fromPick.version}-v${toPick.version}.html`
-    );
-    await fs.writeFile(tmpFile, html, { encoding: "utf8", mode: 0o400, flag: "wx" });
-
     // Read-only virtual docs — untitled editors are editable and leave spare tabs.
     const leftUri = ReplacePreviewProvider.buildUri(
       node.connectionId,
@@ -654,20 +644,35 @@ export function registerCommands(deps: CommandDeps): void {
     });
 
     const action = await vscode.window.showInformationMessage(
-      `Vault: version history diff ready (v${fromPick.version} → v${toPick.version}). HTML copied and saved.`,
-      { modal: true },
+      `Vault: version comparison opened (v${fromPick.version} → v${toPick.version}). Export HTML only if needed.`,
       "Open in Browser",
-      "Open HTML File"
+      "Show in File Explorer",
+      "Save As…"
     );
     if (action === "Open in Browser") {
+      const tmpFile = await writeTempDiffHtml(node.path, fromPick.version, toPick.version, html);
       await vscode.env.openExternal(vscode.Uri.file(tmpFile));
-    } else if (action === "Open HTML File") {
-      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(tmpFile));
-      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+      logger.info(`Opened HTML version diff in browser: ${tmpFile}`);
+    } else if (action === "Show in File Explorer") {
+      const tmpFile = await writeTempDiffHtml(node.path, fromPick.version, toPick.version, html);
+      await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(tmpFile));
+      logger.info(`Revealed HTML version diff in file explorer: ${tmpFile}`);
+    } else if (action === "Save As…") {
+      const saveUri = await vscode.window.showSaveDialog({
+        title: "Save Version History Diff",
+        saveLabel: "Save HTML Diff",
+        filters: { "HTML Files": ["html"] },
+      });
+      if (!saveUri) {
+        return;
+      }
+      await fs.writeFile(saveUri.fsPath, html, { encoding: "utf8", mode: 0o600 });
+      await fs.chmod(saveUri.fsPath, 0o600);
+      logger.info(`Saved HTML version diff to ${saveUri.fsPath}`);
     }
 
     logger.info(
-      `Exported HTML unified diff for ${node.mount}/${node.path}: v${fromPick.version} → v${toPick.version} → ${tmpFile}`
+      `Compared ${node.mount}/${node.path}: v${fromPick.version} → v${toPick.version}`
     );
   });
 
@@ -1073,4 +1078,17 @@ function connectionFromArgs(store: ConnectionStore, args: any[]): VaultConnectio
   }
   const list = store.list();
   return list.length === 1 ? list[0] : undefined;
+}
+
+async function writeTempDiffHtml(
+  secretPath: string,
+  fromVersion: number,
+  toVersion: number,
+  html: string
+): Promise<string> {
+  const safeName = secretPath.replace(/[^\w.-]+/g, "_").slice(0, 80) || "secret";
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), `vault-diff-${safeName}-`));
+  const tmpFile = path.join(tmpDir, `v${fromVersion}-v${toVersion}.html`);
+  await fs.writeFile(tmpFile, html, { encoding: "utf8", mode: 0o400, flag: "wx" });
+  return tmpFile;
 }
