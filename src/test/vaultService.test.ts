@@ -90,8 +90,31 @@ before(async () => {
     if (path === "/v1/secret/metadata/apps" && url.searchParams.get("list") === "true") {
       return json(res, 200, { data: { keys: ["api", "sub/"] } });
     }
+    if (path === "/v1/secret/metadata/apps/api" && req.method === "GET") {
+      return json(res, 200, {
+        data: {
+          current_version: 3,
+          versions: {
+            "1": { created_time: "2024-01-01T00:00:00Z", deletion_time: "", destroyed: false },
+            "2": { created_time: "2024-02-01T00:00:00Z", deletion_time: "", destroyed: false },
+            "3": { created_time: "2024-03-01T00:00:00Z", deletion_time: "", destroyed: false },
+          },
+        },
+      });
+    }
     if (path === "/v1/secret/data/apps/api" && req.method === "GET") {
       const entry = store["secret/apps/api"];
+      const requested = url.searchParams.get("version");
+      if (requested === "1") {
+        return json(res, 200, {
+          data: { data: { host: "v1-host" }, metadata: { version: 1 } },
+        });
+      }
+      if (requested === "2") {
+        return json(res, 200, {
+          data: { data: { host: "v2-host", port: 1 }, metadata: { version: 2 } },
+        });
+      }
       return json(res, 200, { data: { data: entry.data, metadata: { version: entry.version } } });
     }
     if (path === "/v1/secret/data/apps/api" && req.method === "POST") {
@@ -153,6 +176,24 @@ test("read returns data and version", async () => {
   const rec = await makeService().read("secret", "apps/api");
   assert.equal(rec?.version, 3);
   assert.equal(rec?.data.host, "old-db");
+});
+
+test("read at historical version returns that payload", async () => {
+  const rec = await makeService().read("secret", "apps/api", 1);
+  assert.equal(rec?.version, 1);
+  assert.equal(rec?.data.host, "v1-host");
+});
+
+test("listVersions returns newest-first with current flag", async () => {
+  const versions = await makeService().listVersions("secret", "apps/api");
+  assert.deepEqual(
+    versions.map((v) => ({ version: v.version, current: v.current })),
+    [
+      { version: 3, current: true },
+      { version: 2, current: false },
+      { version: 1, current: false },
+    ]
+  );
 });
 
 test("write with correct cas succeeds", async () => {

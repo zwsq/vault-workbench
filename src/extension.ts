@@ -64,6 +64,7 @@ export function activate(context: vscode.ExtensionContext): void {
     searchView,
     backups,
     fsProvider,
+    previewProvider,
     compareStore,
     logger,
   });

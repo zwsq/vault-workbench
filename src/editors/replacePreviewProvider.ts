@@ -15,18 +15,24 @@ export class ReplacePreviewProvider implements vscode.TextDocumentContentProvide
   private readonly _onDidChange = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this._onDidChange.event;
 
+  /**
+   * @param suffix Optional disambiguator (e.g. `v24`) so two versions of the
+   *   same secret get distinct read-only URIs for `vscode.diff`.
+   */
   static buildUri(
     connectionId: string,
     mount: string,
     path: string,
-    connectionName?: string
+    connectionName?: string,
+    suffix?: string
   ): vscode.Uri {
     const name = (connectionName ?? "").trim() || connectionId;
     const nameSeg = name.replace(/[/\\]+/g, "-");
+    const tag = suffix?.trim() ? `.${suffix.trim()}` : "";
     return vscode.Uri.from({
       scheme: PREVIEW_SCHEME,
       authority: connectionId,
-      path: `/${nameSeg}/${normalizePath(mount)}/${normalizePath(path)}.json`,
+      path: `/${nameSeg}/${normalizePath(mount)}/${normalizePath(path)}${tag}.json`,
       query: JSON.stringify({ conn: name }),
     });
   }

@@ -7,6 +7,7 @@ import { VaultServiceFactory, getConfig } from "../vault/vaultServiceFactory";
 import { VaultTreeProvider, VaultNode } from "../tree/vaultTreeProvider";
 import { SearchViewProvider } from "../ui/searchViewProvider";
 import { VaultFileSystemProvider } from "../editors/vaultFileSystemProvider";
+import { ReplacePreviewProvider } from "../editors/replacePreviewProvider";
 import { Logger, summarizeError } from "../utils/logger";
 import {
   isAuthError,
@@ -18,6 +19,11 @@ import {
 } from "../ui/connectionInput";
 import { VaultConnection } from "../models/connection";
 import { joinPath } from "../utils/paths";
+import { renderSecretDocument } from "../search/document";
+import { formatTicketDiffHtml } from "../utils/secretDiff";
+import * as fs from "fs/promises";
+import * as os from "os";
+import * as path from "path";
 
 export interface CommandDeps {
   context: vscode.ExtensionContext;
@@ -27,13 +33,15 @@ export interface CommandDeps {
   searchView: SearchViewProvider;
   backups: BackupStore;
   fsProvider: VaultFileSystemProvider;
+  previewProvider: ReplacePreviewProvider;
   compareStore: CompareStore;
   logger: Logger;
 }
 
 /** Register all extension commands and push their disposables onto the context. */
 export function registerCommands(deps: CommandDeps): void {
-  const { context, store, treeProvider, searchView, backups, compareStore, logger } = deps;
+  const { context, store, treeProvider, searchView, backups, compareStore, previewProvider, logger } =
+    deps;
 
   const reg = (id: string, handler: (...args: any[]) => any) =>
     context.subscriptions.push(
@@ -544,6 +552,123 @@ export function registerCommands(deps: CommandDeps): void {
     }
     compareStore.clear();
     vscode.window.showInformationMessage("Compare list cleared.");
+  });
+
+  reg("vault.versionHistory", async (node?: VaultNode) => {
+    if (!node || node.kind !== "secret" || !node.mount || node.path === undefined) {
+      return;
+    }
+    const conn = store.get(node.connectionId);
+    if (!conn) {
+      vscode.window.showErrorMessage("Vault: connection not found.");
+      return;
+    }
+
+    const service = await deps.factory.create(node.connectionId);
+    const versions = await service.listVersions(node.mount, node.path);
+    const usable = versions.filter((v) => !v.destroyed);
+    if (usable.length < 2) {
+      vscode.window.showWarningMessage(
+        "Vault: need at least two non-destroyed versions to export a diff (KV v2 only)."
+      );
+      return;
+    }
+
+    const toQuickPick = (v: (typeof usable)[number]) => ({
+      label: `v${v.version}${v.current ? " (current)" : ""}`,
+      description: v.createdTime ? v.createdTime.replace(/\.\d+Z$/, "Z") : undefined,
+      detail: v.deleted ? "Soft-deleted" : undefined,
+      version: v.version,
+    });
+
+    const fromPick = await vscode.window.showQuickPick(usable.map(toQuickPick), {
+      title: "Version History — From (baseline)",
+      placeHolder: "Select the older / baseline version (e.g. production-like)",
+      ignoreFocusOut: true,
+    });
+    if (!fromPick) {
+      return;
+    }
+
+    const toCandidates = usable.filter((v) => v.version !== fromPick.version);
+    const toPick = await vscode.window.showQuickPick(toCandidates.map(toQuickPick), {
+      title: "Version History — To (desired)",
+      placeHolder: "Select the newer / desired version (e.g. staging head)",
+      ignoreFocusOut: true,
+    });
+    if (!toPick) {
+      return;
+    }
+
+    const [fromRec, toRec] = await Promise.all([
+      service.read(node.mount, node.path, fromPick.version),
+      service.read(node.mount, node.path, toPick.version),
+    ]);
+    if (!fromRec || !toRec) {
+      vscode.window.showErrorMessage("Vault: could not read one or both selected versions.");
+      return;
+    }
+
+    const html = formatTicketDiffHtml(
+      {
+        connectionName: conn.name,
+        mount: node.mount,
+        path: node.path,
+        fromVersion: fromPick.version,
+        toVersion: toPick.version,
+      },
+      fromRec.data,
+      toRec.data
+    );
+
+    await vscode.env.clipboard.writeText(html);
+
+    const safeName = node.path.replace(/[^\w.-]+/g, "_").slice(0, 80) || "secret";
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), `vault-diff-${safeName}-`));
+    const tmpFile = path.join(
+      tmpDir,
+      `v${fromPick.version}-v${toPick.version}.html`
+    );
+    await fs.writeFile(tmpFile, html, { encoding: "utf8", mode: 0o400, flag: "wx" });
+
+    // Read-only virtual docs — untitled editors are editable and leave spare tabs.
+    const leftUri = ReplacePreviewProvider.buildUri(
+      node.connectionId,
+      node.mount,
+      node.path,
+      conn.name,
+      `v${fromPick.version}`
+    );
+    const rightUri = ReplacePreviewProvider.buildUri(
+      node.connectionId,
+      node.mount,
+      node.path,
+      conn.name,
+      `v${toPick.version}`
+    );
+    previewProvider.set(leftUri, renderSecretDocument(fromRec.data));
+    previewProvider.set(rightUri, renderSecretDocument(toRec.data));
+    const title = `${node.mount}/${node.path} — v${fromPick.version} ↔ v${toPick.version}`;
+    await vscode.commands.executeCommand("vscode.diff", leftUri, rightUri, title, {
+      preview: true,
+    });
+
+    const action = await vscode.window.showInformationMessage(
+      `Vault: version history diff ready (v${fromPick.version} → v${toPick.version}). HTML copied and saved.`,
+      { modal: true },
+      "Open in Browser",
+      "Open HTML File"
+    );
+    if (action === "Open in Browser") {
+      await vscode.env.openExternal(vscode.Uri.file(tmpFile));
+    } else if (action === "Open HTML File") {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(tmpFile));
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+    }
+
+    logger.info(
+      `Exported HTML unified diff for ${node.mount}/${node.path}: v${fromPick.version} → v${toPick.version} → ${tmpFile}`
+    );
   });
 
   reg("vault.compareSelected", async () => {

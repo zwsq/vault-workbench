@@ -110,15 +110,20 @@ export class VaultService {
     });
   }
 
-  /** Read a single secret. Returns undefined if it does not exist. */
-  async read(mount: string, path: string): Promise<SecretRecord | undefined> {
+  /**
+   * Read a single secret. Returns undefined if it does not exist.
+   * For KV v2, pass `atVersion` to read a historical version (`?version=N`).
+   */
+  async read(mount: string, path: string, atVersion?: number): Promise<SecretRecord | undefined> {
     const version = await this.detectKvVersion(mount);
     const m = normalizePath(mount);
     const p = normalizePath(path);
 
     if (version === 2) {
       const apiPath = joinPath(m, "data", p);
-      const res = await this.api.tryCall<any>("GET", apiPath);
+      const query =
+        typeof atVersion === "number" ? { version: atVersion } : undefined;
+      const res = await this.api.tryCall<any>("GET", apiPath, undefined, query);
       if (!res) {
         return undefined;
       }
@@ -131,6 +136,13 @@ export class VaultService {
       return { path: p, mount: m, kvVersion: 2, data, version: meta?.version, deleted };
     }
 
+    if (typeof atVersion === "number") {
+      throw new VaultError(
+        "badRequest",
+        "Historical versions are only available on KV v2 mounts."
+      );
+    }
+
     const apiPath = joinPath(m, p);
     const res = await this.api.tryCall<any>("GET", apiPath);
     if (!res) {
@@ -138,6 +150,40 @@ export class VaultService {
     }
     const data = (res.data?.data ?? {}) as SecretData;
     return { path: p, mount: m, kvVersion: 1, data };
+  }
+
+  /**
+   * List KV v2 versions for a secret (from `{mount}/metadata/{path}`).
+   * Returns newest-first. Throws if the mount is KV v1.
+   */
+  async listVersions(mount: string, path: string): Promise<SecretVersionInfo[]> {
+    const kvVersion = await this.detectKvVersion(mount);
+    if (kvVersion !== 2) {
+      throw new VaultError(
+        "badRequest",
+        "Version history is only available on KV v2 mounts."
+      );
+    }
+    const m = normalizePath(mount);
+    const p = normalizePath(path);
+    const res = await this.api.call<any>("GET", joinPath(m, "metadata", p));
+    const data = res.data?.data ?? {};
+    const versionsRaw = (data.versions ?? {}) as Record<
+      string,
+      { created_time?: string; deletion_time?: string; destroyed?: boolean }
+    >;
+    const current = typeof data.current_version === "number" ? data.current_version : undefined;
+    const out: SecretVersionInfo[] = Object.entries(versionsRaw).map(([num, info]) => {
+      const version = Number(num);
+      return {
+        version,
+        createdTime: info?.created_time,
+        destroyed: Boolean(info?.destroyed),
+        deleted: Boolean(info?.deletion_time),
+        current: current === version,
+      };
+    });
+    return out.sort((a, b) => b.version - a.version);
   }
 
   /**
@@ -304,6 +350,15 @@ export interface ResultantAcl {
   exact_paths?: Record<string, unknown>;
   glob_paths?: Record<string, unknown>;
   root?: boolean;
+}
+
+/** A single KV v2 secret version from the metadata endpoint. */
+export interface SecretVersionInfo {
+  version: number;
+  createdTime?: string;
+  destroyed: boolean;
+  deleted: boolean;
+  current: boolean;
 }
 
 /** A KV mount discovered via the Vault UI mounts endpoint. */

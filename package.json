@@ -195,6 +195,11 @@
         "icon": "$(add)"
       },
       {
+        "command": "vault.versionHistory",
+        "title": "Version History & Diff… — Vault",
+        "icon": "$(diff)"
+      },
+      {
         "command": "vault.compareSelected",
         "title": "Compare Selected — Vault",
         "icon": "$(diff)"
@@ -354,9 +359,14 @@
           "group": "5_copy@3"
         },
         {
+          "command": "vault.versionHistory",
+          "when": "view == vaultExplorer && viewItem == vaultSecret",
+          "group": "5_copy@4"
+        },
+        {
           "command": "vault.downloadPath",
           "when": "view == vaultExplorer && viewItem =~ /^vault(Mount|Folder)$/",
-          "group": "5_copy@4"
+          "group": "5_copy@5"
         }
       ],
       "commandPalette": [
@@ -382,6 +392,10 @@
         },
         {
           "command": "vault.addToCompare",
+          "when": "false"
+        },
+        {
+          "command": "vault.versionHistory",
           "when": "false"
         },
         {
